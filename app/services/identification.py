@@ -106,12 +106,11 @@ def extract_embeddings_batch(image_paths: list[str | Path], batch_size: int = 16
 
         for path in batch_paths:
             try:
-                img = Image.open(str(path)).convert("RGB")
+                with Image.open(str(path)) as raw_img:
+                    img = raw_img.convert("RGB")
                 batch_tensors.append(_transform(img))
             except Exception as e:
-                logger.warning(f"Could not load {path}: {e}")
-                # Append a zero tensor as placeholder
-                batch_tensors.append(torch.zeros(3, 224, 224))
+                raise ValueError(f"Could not load unreadable crop image {path}: {e}") from e
 
         batch = torch.stack(batch_tensors).to(device)
 

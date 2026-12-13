@@ -86,20 +86,22 @@ dolphin-id/
 └── run.py                 # Launcher
 ```
 
-## Métricas de Avaliação
+## Métricas de Avaliação (Status Metodológico — T-09 / Invariante I-4)
 
-As métricas são avaliadas sob **protocolo honesto sem vazamento de rajada** (galeria histórica $\le 2024$ e consultas reais de $2025$, disjuntas no nível de encontro):
+Os números abaixo vêm do harness unificado em `reId-scripts` (`results/INDEX.md`) sob **protocolo retrospectivo de desenvolvimento sem vazamento de rajada** (`splits/temporal_split.parquet`, versão `temporal-v1`, hash lógico `6a1aed066d437bf6`): **242 consultas (2025) / 1.140 itens de galeria (≤ 2024)**, **34 indivíduos consultados / 60 na galeria**, **123 encontros de consulta / 386 encontros na galeria**, atribuição provisória `unique`, sem `min_samples` adicional na avaliação, sobre `crops-384`.
 
-| Métrica | Protocolo Geral (Todas as Formas) | Gate de Nadadeira Padrão (Aspect Ratio 1.5–3.0) | Observação Metodológica |
-|:---|:---:|:---:|:---|
-| **Top-1 Accuracy** | **68.60%** | **79.65%** | Reconhecimento de indivíduos reavistados na temporada seguinte |
-| **Top-5 Accuracy** | **75.62%** | **83.14%** | Chance do indivíduo correto estar no Top-5 sugerido |
-| **Top-10 Accuracy** | **78.51%** | **83.72%** | Sugestões apresentadas para triagem do biólogo |
-| **mAP** | **59.48%** | **68.31%** | Ordenação global de retrieval |
+| Modelo / Candidato | Top-1 | Top-5 (por crop) | Top-5 (por identidade) | mAP (desfecho primário) | Escopo / Observação metodológica |
+|:---|---:|---:|---:|---:|:---|
+| **v5 atual (EfficientNet-B0, `center_crop_224`)** | 68,60% | 75,62% | 79,34% | 59,47% | **Exposição confirmada (R-02):** 205/242 consultas e 103/123 encontros participaram do processo antigo de treino/seleção do v5; independência de treino não demonstrada |
+| **MiewID-msv3 zero-shot (`resize_direct_440`)** | 71,49% | 82,23% | 84,71% | 40,08% | Baseline fundacional externo; ΔmAP global vs. v5 = `-0,1939` (IC95% `[-0,2550, -0,1285]`) |
+| **Baseline clássico (`RootSIFT + LNBNN + RANSAC`)** | 12,81% | 21,07% | 23,55% | 4,15% | Referência sem treino (`T-08`); acima do acaso (`3,49%` mAP), não competitivo |
+| **Controle aleatório (seed 42)** | 2,89% | 17,36% | 17,36% | 3,49% | Piso de sanidade de ranking |
 
-> **Nota Metodológica (Invariante I-4):**
-> - **Escopo:** Subconjunto inequívoco de 60 indivíduos curados, avaliado sobre o split temporal versionado (`splits/temporal_split.parquet`, hash `6a1aed066d437bf6`).
-> - *Métricas antigas publicadas (~88,6% Top-1)* mediam auto-recuperação sobre o próprio treino com vazamento de rajada na diagonal. Os números acima refletem a capacidade real de reavistamento entre anos disjuntos.
+> **Ressalvas Metodológicas Obrigatórias (I-4, I-25, I-28, R-02 e R-04):**
+> - **Estratificação por exposição (R-04 preliminar, rótulos v1):** a vantagem global de mAP do `v5` concentra-se nas **205 consultas expostas** ao seu processo de treino (`69,60%` vs. `42,48%` do MiewID). Nas **37 consultas não expostas** (20 encontros, 9 IDs), o `v5` caiu para **3,37% mAP / 0,00% Top-1**, enquanto o **MiewID zero-shot** alcançou **26,78% mAP / 45,95% Top-1** (`ΔmAP = +0,2342`, IC95% `[+0,1174, +0,3801]`).
+> - **Unidade de Top-K:** o aplicativo `DolphinID` agrega sugestões **por identidade distinta** (máxima similaridade por indivíduo), distinto do Top-K por crop usado historicamente em alguns relatórios.
+> - **Limites atuais:** estudo retrospectivo de desenvolvimento (sem teste final reservado `H-07`), mapa de identidades v2 pendente da revisão `H-01 r2`, rejeição *open-set* calibrada pendente de `T-15.1`/`T-15.2`, recall de detecção em campo pendente de `T-16.1`/`T-16.2` (`395/746` fotos sem detecção em `Embarque_01_03_26` a `conf >= 0,15`) e ganho de tempo humano pendente de `T-23`.
+> - *Métricas antigas (~88,6% Top-1 / ~95,5% no subset de 9 IDs)* mediam auto-recuperação sobre o próprio conjunto de treino com vazamento de rajada e não devem ser citadas como desempenho operacional.
 
 ## Tecnologias
 

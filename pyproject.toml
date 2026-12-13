@@ -34,3 +34,7 @@ test = [
 
 [project.scripts]
 dolphin-id = "app.main:cli_entry"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

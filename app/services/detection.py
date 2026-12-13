@@ -44,6 +44,22 @@ def unload_yolo() -> None:
         logger.info("YOLO-World unloaded.")
 
 
+def _read_image_unicode(image_path: Path) -> np.ndarray | None:
+    """Read an image via numpy buffer so Windows Unicode paths never fail in OpenCV."""
+    data = np.fromfile(str(image_path), dtype=np.uint8)
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def _write_image_unicode(output_path: Path, image: np.ndarray, jpeg_quality: int = 92) -> None:
+    """Write a JPEG image via OpenCV imencode + Path.write_bytes for Unicode path safety."""
+    ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+    if not ok:
+        raise ValueError(f"Could not encode crop image: {output_path}")
+    output_path.write_bytes(encoded.tobytes())
+
+
 def detect_and_crop(
     image_path: Path,
     output_dir: Path,
@@ -65,19 +81,19 @@ def detect_and_crop(
           - confidence: YOLO confidence score
           - bbox: (x, y, w, h)
     """
-    conf = confidence or settings.yolo_confidence
-    pad = padding or settings.yolo_crop_padding
+    conf = settings.yolo_confidence if confidence is None else confidence
+    pad = settings.yolo_crop_padding if padding is None else padding
+
+    original_img = _read_image_unicode(image_path)
+    if original_img is None:
+        raise ValueError(f"Could not read image: {image_path}")
 
     model = _get_yolo_model()
-    results = model.predict(str(image_path), conf=conf, verbose=False)
+    results = model.predict(original_img, conf=conf, verbose=False)
     result = results[0]
 
     if len(result.boxes) == 0:
         return []
-
-    original_img = cv2.imread(str(image_path))
-    if original_img is None:
-        raise ValueError(f"Could not read image: {image_path}")
 
     h_img, w_img = original_img.shape[:2]
     detections = []
@@ -100,9 +116,11 @@ def detect_and_crop(
         y2 = min(h_img, y2 + pad)
 
         crop = original_img[y1:y2, x1:x2]
+        if crop.size == 0:
+            continue
         crop_name = f"{image_path.stem}_crop_{crop_idx}.jpg"
         crop_path = output_dir / crop_name
-        cv2.imwrite(str(crop_path), crop)
+        _write_image_unicode(crop_path, crop)
 
         detections.append({
             "crop_path": str(crop_path),

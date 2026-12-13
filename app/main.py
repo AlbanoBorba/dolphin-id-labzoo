@@ -31,27 +31,34 @@ async def lifespan(app: FastAPI):
     init_db()
     logger.info("Database initialized")
 
-    # Pre-load gallery if available
+    # Initialize in-memory gallery index using SQLite catalog as single source of truth
+    from app.database import get_engine
+    from app.models.catalog import CatalogCrop
     from app.services.gallery import gallery_service
-    try:
-        gallery_service.load()
+    from sqlmodel import Session, select
 
-        # Auto-import PKL into catalog DB on first run
-        from app.database import get_engine
-        from sqlmodel import Session, select
-        from app.models.catalog import CatalogCrop
-        engine = get_engine()
-        with Session(engine) as db:
-            existing = db.exec(select(CatalogCrop).limit(1)).first()
-            if existing is None:
-                logger.info("Catalog DB is empty — importing from PKL...")
+    engine = get_engine()
+    with Session(engine) as db:
+        existing = db.exec(select(CatalogCrop).limit(1)).first()
+        if existing is not None:
+            stats = gallery_service.rebuild_index_from_db(db)
+            logger.info(
+                "Loaded gallery index from catalog DB (%d entries, %d individuals)",
+                stats["total_entries"],
+                stats["total_individuals"],
+            )
+        else:
+            try:
+                gallery_service.load()
+                logger.info("Catalog DB is empty — importing initial gallery from PKL...")
                 count = gallery_service.import_from_pkl(db)
                 logger.info(f"Imported {count} entries from PKL into catalog DB")
+                gallery_service.rebuild_index_from_db(db)
+            except FileNotFoundError:
+                logger.warning("Gallery PKL not found -- run setup_artifacts.py first")
 
-        # Pre-compute UMAP 2D projection so the embedding map is ready instantly
+    if gallery_service.is_loaded and gallery_service.gallery.size > 0:
         gallery_service.compute_2d_projection()
-    except FileNotFoundError:
-        logger.warning("Gallery PKL not found -- run setup_artifacts.py first")
 
     yield
 

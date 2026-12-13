@@ -23,7 +23,7 @@ async function renderGalleryPage(container) {
                 ${data.individuals.map(ind => `
                     <div class="gallery-card" onclick="navigate('#/gallery/individual?label=${encodeURIComponent(ind.label)}')">
                         <img class="gallery-card-image" 
-                             src="/api/gallery/individuals/${encodeURIComponent(ind.label)}/image/0" 
+                             src="${ind.sample_image_url || `/api/gallery/individuals/${encodeURIComponent(ind.label)}/image/0`}" 
                              alt="${ind.label}"
                              onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
                              loading="lazy">

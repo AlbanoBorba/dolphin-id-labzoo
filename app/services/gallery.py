@@ -176,38 +176,41 @@ class GalleryService:
 
     def find_matches(self, query_embedding: torch.Tensor, top_k: int = 5) -> list[dict]:
         """
-        Find the top-k most similar individuals in the gallery.
+        Find the top-k most similar distinct individuals in the gallery.
 
-        Args:
-            query_embedding: Normalized embedding vector [512]
-            top_k: Number of top matches to return
-
-        Returns:
-            List of {"id": str, "score": float} sorted by score descending
+        Aggregates by maximum cosine similarity per individual across the full
+        indexed gallery (never truncating by crop count before deduplication),
+        with deterministic tie-breaking by score descending then label ascending.
         """
         gallery = self.gallery
-        if gallery.embeddings_tensor is None or gallery.size == 0:
+        if gallery.embeddings_tensor is None or gallery.size == 0 or top_k <= 0:
             return []
 
         # Ensure normalized
-        query = F.normalize(query_embedding.unsqueeze(0), p=2, dim=1)  # [1 x 512]
+        query = F.normalize(query_embedding.unsqueeze(0).float(), p=2, dim=1)  # [1 x D]
+        if query.shape[1] != gallery.embeddings_tensor.shape[1]:
+            raise ValueError(
+                f"Embedding dimension mismatch: query={query.shape[1]} vs "
+                f"gallery={gallery.embeddings_tensor.shape[1]}"
+            )
 
-        # Cosine similarity
+        # Cosine similarity against the entire gallery
         similarities = torch.mm(query, gallery.embeddings_tensor.t()).squeeze(0)  # [N]
+        scores = similarities.tolist()
 
-        # Get top-k
-        top_scores, top_indices = similarities.topk(min(top_k * 3, gallery.size))
+        # Max similarity per distinct individual across all gallery entries
+        best_per_individual: dict[str, float] = {}
+        for label, score in zip(gallery.labels, scores):
+            prev = best_per_individual.get(label)
+            if prev is None or score > prev:
+                best_per_individual[label] = score
 
-        # Deduplicate by individual (take best score per individual)
-        seen: dict[str, float] = {}
-        for score, idx in zip(top_scores.tolist(), top_indices.tolist()):
-            label = gallery.labels[idx]
-            if label not in seen:
-                seen[label] = score
-            if len(seen) >= top_k:
-                break
+        ranked = sorted(
+            best_per_individual.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:top_k]
 
-        return [{"id": label, "score": round(score, 4)} for label, score in seen.items()]
+        return [{"id": label, "score": round(float(score), 4)} for label, score in ranked]
 
     # ------------------------------------------------------------------
     # Catalog management methods
@@ -359,25 +362,19 @@ class GalleryService:
 
     def rebuild_index_from_db(self, db: Session) -> dict:
         """
-        Rebuild the in-memory gallery index from the catalog DB.
+        Rebuild the in-memory gallery index from classified catalog entries in DB.
 
-        Queries all CatalogCrop entries with non-null embedding_json,
-        joins with CatalogImage to get individual_label, and reconstructs
-        the full GalleryData (entries, embeddings_tensor, labels, individuals).
-
-        Also resets the cached UMAP projection so it will be recomputed
-        on next call to compute_2d_projection().
-
-        Returns:
-            Stats dict with keys: total_entries, total_individuals.
+        Queries only CatalogCrop entries with non-null embedding_json whose
+        parent CatalogImage has an assigned individual_label (unclassified crops
+        are intentionally excluded so they never pollute identity suggestions).
         """
         from app.models.catalog import CatalogImage, CatalogCrop
 
-        # Query all catalog crops with embeddings, joined to their parent image
         statement = (
             select(CatalogCrop, CatalogImage)
             .join(CatalogImage, CatalogCrop.catalog_image_id == CatalogImage.id)
             .where(CatalogCrop.embedding_json.isnot(None))  # noqa: E711
+            .where(CatalogImage.individual_label.isnot(None))  # noqa: E711
         )
         rows = db.exec(statement).all()
 
@@ -386,10 +383,13 @@ class GalleryService:
         labels: list[str] = []
         individuals: dict[str, list[int]] = {}
 
-        for i, (catalog_crop, catalog_image) in enumerate(rows):
-            label = catalog_image.individual_label or "unclassified"
-            embedding = np.array(json.loads(catalog_crop.embedding_json), dtype=np.float32)
+        for catalog_crop, catalog_image in rows:
+            label = (catalog_image.individual_label or "").strip()
+            if not label or label.lower() == "unclassified":
+                continue
 
+            embedding = np.array(json.loads(catalog_crop.embedding_json), dtype=np.float32)
+            idx = len(entries)
             entries.append(GalleryEntry(
                 label=label,
                 embedding=embedding,
@@ -401,7 +401,7 @@ class GalleryService:
 
             if label not in individuals:
                 individuals[label] = []
-            individuals[label].append(i)
+            individuals[label].append(idx)
 
         embeddings_tensor = (
             torch.stack(embeddings_list)
@@ -429,28 +429,32 @@ class GalleryService:
 
     def get_index_status(self, db: Session) -> dict:
         """
-        Return current index status: indexed vs DB counts.
+        Return current index status: indexed vs classified DB counts.
 
-        Returns:
-            Dict with keys:
-              - indexed: number of embeddings in current in-memory index
-              - total_in_db: total CatalogCrop entries with embeddings in DB
-              - needs_rebuild: whether they differ
+        Unclassified crops are tracked separately and are not part of the
+        matching index until assigned an individual label.
         """
-        from app.models.catalog import CatalogCrop
+        from app.models.catalog import CatalogCrop, CatalogImage
+        from sqlmodel import func
 
         indexed = self._gallery.size if self._gallery else 0
 
-        from sqlmodel import func
         total_in_db = db.exec(
-            select(func.count(CatalogCrop.id)).where(
-                CatalogCrop.embedding_json.isnot(None)  # noqa: E711
-            )
+            select(func.count(CatalogCrop.id))
+            .join(CatalogImage, CatalogCrop.catalog_image_id == CatalogImage.id)
+            .where(CatalogCrop.embedding_json.isnot(None))  # noqa: E711
+            .where(CatalogImage.individual_label.isnot(None))  # noqa: E711
+        ).one()
+
+        unclassified_in_db = db.exec(
+            select(func.count(CatalogImage.id))
+            .where(CatalogImage.individual_label.is_(None))  # noqa: E711
         ).one()
 
         return {
             "indexed": indexed,
             "total_in_db": total_in_db,
+            "unclassified_in_db": unclassified_in_db,
             "needs_rebuild": indexed != total_in_db,
         }
 

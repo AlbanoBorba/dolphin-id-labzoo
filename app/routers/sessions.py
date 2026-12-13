@@ -143,10 +143,12 @@ def get_session_progress(session_id: int, db: Session = Depends(get_session)):
 def get_session_results(
     session_id: int,
     status: Optional[str] = None,
+    min_confidence: Optional[float] = None,
     db: Session = Depends(get_session),
 ):
     """
-    Get all results for a session with optional filtering.
+    Get all results for a session with optional filtering by result status
+    and minimum crop match confidence.
 
     Each result includes a nested list of its crops with detection,
     identification, and review data.
@@ -168,6 +170,14 @@ def get_session_results(
         crops_for_result = db.exec(
             select(Crop).where(Crop.result_id == r.id).order_by(Crop.crop_index)
         ).all()
+
+        if min_confidence is not None and min_confidence > 0:
+            crops_for_result = [
+                c for c in crops_for_result
+                if c.match_confidence is not None and c.match_confidence >= min_confidence
+            ]
+            if not crops_for_result:
+                continue
 
         items.append({
             "id": r.id,

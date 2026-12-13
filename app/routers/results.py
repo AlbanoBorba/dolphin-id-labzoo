@@ -152,8 +152,7 @@ def approve_crop(crop_id: int, db: Session = Depends(get_session)):
     """
     Approve a crop without assigning an individual.
 
-    Sets crop.status='approved', adds it to the catalog (unclassified),
-    and checks whether the parent result is fully resolved.
+    Idempotent: if already approved or classified, does not duplicate catalog entries.
     """
     crop = db.get(Crop, crop_id)
     if not crop:
@@ -162,6 +161,9 @@ def approve_crop(crop_id: int, db: Session = Depends(get_session)):
     result = db.get(ProcessingResult, crop.result_id)
     if not result:
         raise HTTPException(status_code=404, detail="Parent result not found")
+
+    if crop.status in ("approved", "classified"):
+        return {"status": "ok", "crop_id": crop.id, "new_status": crop.status, "already_cataloged": True}
 
     crop.status = "approved"
     crop.reviewed_at = datetime.utcnow()
@@ -179,11 +181,18 @@ def approve_crop(crop_id: int, db: Session = Depends(get_session)):
 @router.post("/crop/{crop_id}/classify")
 def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_session)):
     """
-    Approve and classify a crop, assigning it to a known individual.
+    Approve and classify a crop, assigning it to a known (or new) individual.
 
-    Sets crop.status='classified', crop.confirmed_id=label, adds it to
-    the catalog under the given individual, and checks result resolution.
+    If the crop was previously approved/classified into the catalog, updates the
+    existing catalog entry in place instead of creating duplicate files/rows.
     """
+    from app.models.catalog import CatalogCrop, CatalogImage
+    from app.models.individual import Individual
+
+    label = req.individual_label.strip()
+    if not label:
+        raise HTTPException(status_code=422, detail="individual_label cannot be empty")
+
     crop = db.get(Crop, crop_id)
     if not crop:
         raise HTTPException(status_code=404, detail="Crop not found")
@@ -192,15 +201,37 @@ def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_
     if not result:
         raise HTTPException(status_code=404, detail="Parent result not found")
 
+    already_in_catalog = crop.status in ("approved", "classified")
+
     crop.status = "classified"
-    crop.confirmed_id = req.individual_label
+    crop.confirmed_id = label
     crop.reviewer_notes = req.notes
     crop.reviewed_at = datetime.utcnow()
     db.add(crop)
     db.commit()
 
-    # Add to catalog under the specified individual
-    gallery_service.add_to_catalog(crop, result, individual_label=req.individual_label, db=db)
+    if already_in_catalog:
+        # Update existing catalog entry for this crop if found (no file/row duplication)
+        existing_pair = db.exec(
+            select(CatalogImage, CatalogCrop)
+            .join(CatalogCrop, CatalogCrop.catalog_image_id == CatalogImage.id)
+            .where(CatalogImage.source_result_id == result.id)
+            .where(CatalogCrop.bbox_x == crop.bbox_x)
+            .where(CatalogCrop.bbox_y == crop.bbox_y)
+            .where(CatalogCrop.bbox_w == crop.bbox_w)
+            .where(CatalogCrop.bbox_h == crop.bbox_h)
+        ).first()
+        if existing_pair is not None:
+            catalog_image, _ = existing_pair
+            if db.exec(select(Individual).where(Individual.label == label)).first() is None:
+                db.add(Individual(label=label))
+            catalog_image.individual_label = label
+            db.add(catalog_image)
+            db.commit()
+        else:
+            gallery_service.add_to_catalog(crop, result, individual_label=label, db=db)
+    else:
+        gallery_service.add_to_catalog(crop, result, individual_label=label, db=db)
 
     _update_result_status(crop.result_id, db)
 
@@ -208,7 +239,7 @@ def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_
         "status": "ok",
         "crop_id": crop.id,
         "new_status": "classified",
-        "confirmed_id": req.individual_label,
+        "confirmed_id": label,
     }
 
 

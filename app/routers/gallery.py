@@ -43,80 +43,107 @@ def list_individuals(db: Session = Depends(get_session)):
     """
     List all known individuals with their photo counts.
 
-    Merges PKL-based gallery counts with DB catalog image counts so the
-    frontend gets a unified view.
+    Uses the catalog SQLite database as single source of truth when populated
+    (preventing PKL + DB double-counting). Falls back to in-memory PKL gallery
+    only when the DB catalog is empty.
     """
-    # --- PKL-based data ---
-    pkl_individuals: dict[str, dict] = {}
-    if gallery_service.is_loaded or True:
-        try:
-            if not gallery_service.is_loaded:
-                gallery_service.load()
-            gallery = gallery_service.gallery
-            for label in gallery.get_individual_labels():
-                entries = gallery.get_individual_entries(label)
-                pkl_individuals[label] = {
-                    "label": label,
-                    "pkl_images": len(entries),
-                    "catalog_images": 0,
-                    "total_images": len(entries),
-                    "sample_path": entries[0].image_path if entries else None,
-                }
-        except FileNotFoundError:
-            pass  # No PKL file — rely solely on DB data
+    individuals_map: dict[str, dict] = {}
 
-    # --- DB catalog counts ---
-    catalog_counts = db.exec(
-        select(CatalogImage.individual_label, func.count(CatalogImage.id))
+    catalog_rows = db.exec(
+        select(CatalogImage)
         .where(CatalogImage.individual_label.isnot(None))  # noqa: E711
-        .group_by(CatalogImage.individual_label)
+        .order_by(CatalogImage.id)
     ).all()
 
-    for label, count in catalog_counts:
-        if label in pkl_individuals:
-            pkl_individuals[label]["catalog_images"] = count
-            pkl_individuals[label]["total_images"] += count
-        else:
-            pkl_individuals[label] = {
+    unclassified_count = db.exec(
+        select(func.count(CatalogImage.id))
+        .where(CatalogImage.individual_label.is_(None))  # noqa: E711
+    ).one()
+
+    if catalog_rows:
+        for ci in catalog_rows:
+            label = ci.individual_label
+            if not label:
+                continue
+            if label not in individuals_map:
+                individuals_map[label] = {
+                    "label": label,
+                    "pkl_images": 0,
+                    "catalog_images": 0,
+                    "total_images": 0,
+                    "sample_path": ci.original_image_path,
+                    "sample_catalog_image_id": ci.id,
+                    "sample_image_url": f"/api/gallery/catalog/images/{ci.id}/original",
+                }
+            individuals_map[label]["catalog_images"] += 1
+            individuals_map[label]["total_images"] += 1
+    elif gallery_service.is_loaded:
+        import urllib.parse
+
+        gallery = gallery_service.gallery
+        for label in gallery.get_individual_labels():
+            entries = gallery.get_individual_entries(label)
+            encoded = urllib.parse.quote(label, safe="")
+            individuals_map[label] = {
                 "label": label,
-                "pkl_images": 0,
-                "catalog_images": count,
-                "total_images": count,
-                "sample_path": None,
+                "pkl_images": len(entries),
+                "catalog_images": 0,
+                "total_images": len(entries),
+                "sample_path": entries[0].image_path if entries else None,
+                "sample_catalog_image_id": None,
+                "sample_image_url": f"/api/gallery/individuals/{encoded}/image/0",
             }
 
-    # --- DB individuals table (for nickname / notes) ---
+    # Merge Individual metadata (nickname / notes) and any registered individuals without images yet
     db_individuals = db.exec(select(Individual)).all()
     for ind in db_individuals:
-        if ind.label not in pkl_individuals:
-            pkl_individuals[ind.label] = {
+        if ind.label not in individuals_map:
+            individuals_map[ind.label] = {
                 "label": ind.label,
                 "pkl_images": 0,
                 "catalog_images": 0,
                 "total_images": 0,
                 "sample_path": None,
+                "sample_catalog_image_id": None,
+                "sample_image_url": None,
             }
-        pkl_individuals[ind.label]["nickname"] = ind.nickname
-        pkl_individuals[ind.label]["notes"] = ind.notes
+        individuals_map[ind.label]["nickname"] = ind.nickname
+        individuals_map[ind.label]["notes"] = ind.notes
 
-    individuals = sorted(pkl_individuals.values(), key=lambda x: x["label"])
+    individuals = sorted(individuals_map.values(), key=lambda x: x["label"])
+    total_images = sum(ind["total_images"] for ind in individuals)
 
     return {
         "total_individuals": len(individuals),
+        "total_images": total_images,
+        "unclassified_count": unclassified_count,
         "individuals": individuals,
     }
 
 
 @router.get("/individuals/{label}")
 def get_individual_detail(label: str, db: Session = Depends(get_session)):
-    """Get detailed info for a specific individual including all gallery images."""
-    # PKL images
+    """Get detailed info for a specific individual without PKL/DB double-counting."""
+    catalog_images_rows = db.exec(
+        select(CatalogImage)
+        .where(CatalogImage.individual_label == label)
+        .order_by(CatalogImage.id)
+    ).all()
+
+    catalog_items = []
+    for ci in catalog_images_rows:
+        catalog_items.append({
+            "catalog_image_id": ci.id,
+            "original_image_path": ci.original_image_path,
+            "has_file": Path(ci.original_image_path).exists(),
+            "added_at": ci.added_at.isoformat() if ci.added_at else None,
+            "source": "catalog" if ci.source_session_id is not None else "pkl_imported",
+        })
+
+    # Fallback to in-memory PKL entries ONLY if catalog DB has no entries for this label
     pkl_images = []
-    try:
-        if not gallery_service.is_loaded:
-            gallery_service.load()
-        gallery = gallery_service.gallery
-        entries = gallery.get_individual_entries(label)
+    if not catalog_items and gallery_service.is_loaded:
+        entries = gallery_service.gallery.get_individual_entries(label)
         for i, entry in enumerate(entries):
             resolved = gallery_service.resolve_image_path(entry.image_path)
             pkl_images.append({
@@ -125,24 +152,7 @@ def get_individual_detail(label: str, db: Session = Depends(get_session)):
                 "has_file": resolved.exists(),
                 "source": "pkl",
             })
-    except (FileNotFoundError, RuntimeError):
-        entries = []
 
-    # Catalog images
-    catalog_images_rows = db.exec(
-        select(CatalogImage).where(CatalogImage.individual_label == label)
-    ).all()
-    catalog_items = []
-    for ci in catalog_images_rows:
-        catalog_items.append({
-            "catalog_image_id": ci.id,
-            "original_image_path": ci.original_image_path,
-            "has_file": Path(ci.original_image_path).exists(),
-            "added_at": ci.added_at.isoformat() if ci.added_at else None,
-            "source": "catalog",
-        })
-
-    # Individual metadata from DB
     individual = db.exec(select(Individual).where(Individual.label == label)).first()
 
     if not pkl_images and not catalog_items and not individual:
@@ -154,7 +164,7 @@ def get_individual_detail(label: str, db: Session = Depends(get_session)):
         "notes": individual.notes if individual else None,
         "pkl_images": pkl_images,
         "catalog_images": catalog_items,
-        "total_images": len(pkl_images) + len(catalog_items),
+        "total_images": len(catalog_items) if catalog_items else len(pkl_images),
     }
 
 
@@ -351,11 +361,19 @@ def classify_catalog_image(
     db: Session = Depends(get_session),
 ):
     """Assign (or change) an individual label for a catalog image."""
+    label = req.individual_label.strip()
+    if not label:
+        raise HTTPException(status_code=422, detail="individual_label cannot be empty")
+
     catalog_image = db.get(CatalogImage, image_id)
     if not catalog_image:
         raise HTTPException(status_code=404, detail="Catalog image not found")
 
-    catalog_image.individual_label = req.individual_label
+    existing_ind = db.exec(select(Individual).where(Individual.label == label)).first()
+    if existing_ind is None:
+        db.add(Individual(label=label))
+
+    catalog_image.individual_label = label
     db.add(catalog_image)
     db.commit()
     db.refresh(catalog_image)

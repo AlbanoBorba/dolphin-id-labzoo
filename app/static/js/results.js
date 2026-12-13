@@ -360,8 +360,8 @@ async function discardResult(resultId) {
             const badge = card.querySelector('.badge');
             if (badge) { badge.className = 'badge badge-discarded'; badge.textContent = 'Descartada'; }
             // Remove action buttons
-            const actions = card.querySelectorAll('.crop-actions');
-            actions.forEach(a => { a.innerHTML = '<span class="crop-status-text" style="color:var(--text-muted);">❌ Descartada</span>'; });
+            const actions = card.querySelectorAll('.crop-card-actions');
+            actions.forEach(a => { a.innerHTML = '<span class="crop-card-status" style="color:var(--text-muted);">❌ Descartada</span>'; });
         }
         showToast('Imagem descartada', 'success');
     } catch (err) {
@@ -396,7 +396,7 @@ async function _refreshCropInPlace(cropId) {
                 // Also update parent card badge
                 const card = document.getElementById(`result-${r.id}`);
                 if (card) {
-                    const badge = card.querySelector(':scope > .result-info > .flex > .badge');
+                    const badge = card.querySelector('.review-crops-header .badge');
                     if (badge) {
                         const tmp = document.createElement('div');
                         tmp.innerHTML = statusBadge(r.status);
