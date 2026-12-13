@@ -15,6 +15,7 @@ import json
 import pickle
 import logging
 import shutil
+import threading
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -66,10 +67,25 @@ class GalleryService:
 
     def __init__(self):
         self._gallery: GalleryData | None = None
+        self._umap_lock = threading.Lock()
+        self._umap_computing: bool = False
+        self._umap_error: str | None = None
 
     @property
     def is_loaded(self) -> bool:
         return self._gallery is not None
+
+    @property
+    def is_umap_ready(self) -> bool:
+        return self._gallery is not None and self._gallery.embedding_map_2d is not None
+
+    @property
+    def is_umap_computing(self) -> bool:
+        return self._umap_computing
+
+    @property
+    def umap_error(self) -> str | None:
+        return self._umap_error
 
     @property
     def gallery(self) -> GalleryData:
@@ -139,40 +155,80 @@ class GalleryService:
         Compute a 2D UMAP projection of all gallery embeddings.
 
         The result is cached in GalleryData.embedding_map_2d so subsequent
-        calls return instantly. Uses random_state=42 for deterministic output.
+        calls return instantly. Uses random_state=42 for deterministic output
+        and a lock to prevent duplicate concurrent computations.
         """
         gallery = self.gallery
 
-        # Return cached projection if available
+        # Fast path: return cached projection if already computed
         if gallery.embedding_map_2d is not None:
             return gallery.embedding_map_2d
 
-        if gallery.size == 0:
-            gallery.embedding_map_2d = np.empty((0, 2), dtype=np.float32)
-            return gallery.embedding_map_2d
+        with self._umap_lock:
+            gallery = self.gallery
+            if gallery.embedding_map_2d is not None:
+                return gallery.embedding_map_2d
 
-        import umap
+            if gallery.size == 0:
+                gallery.embedding_map_2d = np.empty((0, 2), dtype=np.float32)
+                return gallery.embedding_map_2d
 
-        logger.info(f"Computing UMAP 2D projection for {gallery.size} embeddings...")
-        t0 = time.time()
+            self._umap_computing = True
+            self._umap_error = None
+            try:
+                import umap
 
-        embeddings = gallery.embeddings_tensor.numpy()
-        n_neighbors = min(15, gallery.size - 1) if gallery.size > 1 else 1
+                logger.info(f"Computing UMAP 2D projection for {gallery.size} embeddings...")
+                t0 = time.time()
 
-        reducer = umap.UMAP(
-            n_components=2,
-            n_neighbors=n_neighbors,
-            min_dist=0.3,
-            metric="cosine",
-            random_state=42,
-        )
-        coords = reducer.fit_transform(embeddings).astype(np.float32)
+                embeddings = gallery.embeddings_tensor.numpy()
+                n_neighbors = min(15, gallery.size - 1) if gallery.size > 1 else 1
 
-        gallery.embedding_map_2d = coords
-        elapsed = time.time() - t0
-        logger.info(f"UMAP projection computed in {elapsed:.1f}s")
+                reducer = umap.UMAP(
+                    n_components=2,
+                    n_neighbors=n_neighbors,
+                    min_dist=0.3,
+                    metric="cosine",
+                    random_state=42,
+                )
+                coords = reducer.fit_transform(embeddings).astype(np.float32)
 
-        return coords
+                gallery.embedding_map_2d = coords
+                elapsed = time.time() - t0
+                logger.info(f"UMAP projection computed in {elapsed:.1f}s")
+                return coords
+            except Exception as exc:
+                self._umap_error = str(exc)
+                logger.exception("Failed to compute UMAP 2D projection: %s", exc)
+                raise
+            finally:
+                self._umap_computing = False
+
+    def start_2d_projection_async(self) -> bool:
+        """
+        Launch 2D UMAP projection in a background daemon thread so server startup
+        and index rebuilds return immediately without blocking HTTP requests.
+
+        Returns True if a new background computation was started, False otherwise.
+        """
+        if not self.is_loaded or self._gallery is None or self._gallery.size == 0:
+            return False
+        if self._gallery.embedding_map_2d is not None or self._umap_computing:
+            return False
+
+        self._umap_computing = True
+        self._umap_error = None
+
+        def _worker():
+            try:
+                self.compute_2d_projection()
+            except Exception:
+                # Already logged and stored in self._umap_error
+                pass
+
+        thread = threading.Thread(target=_worker, name="dolphinid-umap", daemon=True)
+        thread.start()
+        return True
 
     def find_matches(self, query_embedding: torch.Tensor, top_k: int = 5) -> list[dict]:
         """

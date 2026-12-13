@@ -59,7 +59,8 @@ async def lifespan(app: FastAPI):
                 logger.warning("Gallery PKL not found -- run setup_artifacts.py first")
 
     if gallery_service.is_loaded and gallery_service.gallery.size > 0:
-        gallery_service.compute_2d_projection()
+        gallery_service.start_2d_projection_async()
+        logger.info("Scheduled UMAP 2D projection in background thread")
 
     yield
 
@@ -104,6 +105,8 @@ async def health():
         "status": "healthy",
         "gallery_loaded": gallery_service.is_loaded,
         "gallery_size": gallery_service.gallery.size if gallery_service.is_loaded else 0,
+        "umap_ready": gallery_service.is_umap_ready,
+        "umap_computing": gallery_service.is_umap_computing,
         "model_checkpoint": str(settings.model_checkpoint),
         "model_exists": settings.model_checkpoint.exists(),
         "yolo_exists": settings.yolo_weights.exists(),
@@ -126,6 +129,8 @@ async def get_config(db: Session = Depends(get_session)):
         "gallery_loaded": gallery_service.is_loaded,
         "gallery_individuals": len(gallery_service.gallery.get_individual_labels()) if gallery_service.is_loaded else 0,
         "gallery_images": gallery_service.gallery.size if gallery_service.is_loaded else 0,
+        "umap_ready": gallery_service.is_umap_ready,
+        "umap_computing": gallery_service.is_umap_computing,
         "index_status": idx_status,
         "yolo_weights": settings.yolo_weights.name,
         "yolo_exists": settings.yolo_weights.exists(),

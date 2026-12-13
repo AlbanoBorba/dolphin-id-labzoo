@@ -79,17 +79,29 @@ function parseRoute() {
 function updateActiveNav(path) {
     document.querySelectorAll('.nav-link').forEach(link => {
         const route = link.dataset.route;
-        link.classList.toggle('active',
+        const isActive = (
             (route === 'home' && (path === '/' || path === '' || path === '/home' || path === '/processing' || path === '/results')) ||
             (route === 'gallery' && path.startsWith('/gallery')) ||
             (route === 'embeddings' && path === '/embeddings')
         );
+        link.classList.toggle('active', isActive);
+        if (isActive) {
+            link.setAttribute('aria-current', 'page');
+        } else {
+            link.removeAttribute('aria-current');
+            if (document.activeElement === link) {
+                link.blur();
+            }
+        }
     });
 }
 
 async function router() {
     const { path, params } = parseRoute();
     const app = document.getElementById('app');
+
+    // Always start each view cleanly at the top (avoids carrying scroll offset across routes)
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
 
     updateActiveNav(path);
 

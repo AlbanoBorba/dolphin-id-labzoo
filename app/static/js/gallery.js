@@ -3,6 +3,9 @@
  */
 
 let _galleryActiveTab = 'individuals';
+let _galleryIndividualsCache = [];
+let _gallerySearchQuery = '';
+let _umapPollTimer = null;
 
 async function renderGalleryPage(container) {
     container.innerHTML = `
@@ -21,6 +24,7 @@ async function renderGalleryPage(container) {
 
         const totalImages = data.total_images ?? data.individuals.reduce((acc, ind) => acc + (ind.total_images || 0), 0);
         const unclassifiedCount = unclassifiedData.total ?? data.unclassified_count ?? 0;
+        _galleryIndividualsCache = data.individuals || [];
 
         const rebuildBanner = indexStatus.needs_rebuild ? `
             <div class="card mb-6" style="border-left: 4px solid #D97706; background: #FFFBEB;">
@@ -79,13 +83,29 @@ async function renderGalleryPage(container) {
             ${incompatibleBanner}
             ${rebuildBanner}
 
+            ${_galleryActiveTab === 'individuals' ? `
+                <div class="gallery-search-bar mb-4" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <input type="search"
+                           id="gallery-search-input"
+                           class="form-input"
+                           value="${_gallerySearchQuery.replace(/"/g, '&quot;')}"
+                           placeholder="🔍 Filtrar indivíduo (ex.: #10, #23)..."
+                           oninput="_filterGalleryIndividuals(this.value)"
+                           style="width: 100%; max-width: 340px;">
+                    <span id="gallery-search-count" class="text-muted" style="font-size:0.85rem;"></span>
+                </div>
+            ` : ''}
+
             <div id="gallery-tab-content">
                 ${_galleryActiveTab === 'unclassified'
                     ? _renderUnclassifiedGrid(unclassifiedData.images || [])
-                    : _renderIndividualsGrid(data.individuals || [])
+                    : _renderIndividualsGrid(_getFilteredIndividuals())
                 }
             </div>
         `;
+        if (_galleryActiveTab === 'individuals') {
+            _updateGallerySearchCount();
+        }
     } catch (err) {
         container.innerHTML = `
             <div class="empty-state">
@@ -104,9 +124,52 @@ function _switchGalleryTab(tab) {
     if (app) renderGalleryPage(app);
 }
 
+function _getFilteredIndividuals() {
+    const q = (_gallerySearchQuery || '').trim().toLowerCase();
+    if (!q) return _galleryIndividualsCache;
+    return _galleryIndividualsCache.filter(ind => {
+        const label = (ind.label || '').toLowerCase();
+        const nick = (ind.nickname || '').toLowerCase();
+        return label.includes(q) || nick.includes(q);
+    });
+}
+
+function _updateGallerySearchCount() {
+    const el = document.getElementById('gallery-search-count');
+    if (!el) return;
+    const q = (_gallerySearchQuery || '').trim();
+    if (!q) {
+        el.textContent = '';
+        return;
+    }
+    const filtered = _getFilteredIndividuals();
+    el.textContent = `Exibindo ${filtered.length} de ${_galleryIndividualsCache.length} indivíduos`;
+}
+
+function _filterGalleryIndividuals(value) {
+    _gallerySearchQuery = value || '';
+    const tabContent = document.getElementById('gallery-tab-content');
+    if (tabContent && _galleryActiveTab === 'individuals') {
+        tabContent.innerHTML = _renderIndividualsGrid(_getFilteredIndividuals());
+        _updateGallerySearchCount();
+    }
+}
+
+function _escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function _renderIndividualsGrid(individuals) {
     if (!individuals.length) {
-        return `<div class="empty-state"><div class="empty-state-text">Nenhum indivíduo catalogado ainda</div></div>`;
+        const emptyText = (_gallerySearchQuery || '').trim()
+            ? `Nenhum indivíduo corresponde a "${_escapeHtml(_gallerySearchQuery.trim())}"`
+            : 'Nenhum indivíduo catalogado ainda';
+        return `<div class="empty-state"><div class="empty-state-text">${emptyText}</div></div>`;
     }
     return `
         <div class="gallery-grid">
@@ -338,12 +401,37 @@ async function renderEmbeddingsPage(container) {
 }
 
 async function _loadEmbeddingPlotly() {
+    if (_umapPollTimer) {
+        clearTimeout(_umapPollTimer);
+        _umapPollTimer = null;
+    }
+
     const loadingEl = document.getElementById('embedding-loading');
     const plotContainer = document.getElementById('plotly-container');
     const statsEl = document.getElementById('embedding-stats');
+    if (!loadingEl || !plotContainer) return;
 
     try {
         const data = await apiJson('/api/gallery/embedding-map');
+
+        if (data.status === 'computing') {
+            if (statsEl) {
+                statsEl.innerHTML = `<span class="badge badge-processing">Calculando UMAP 2D em segundo plano...</span>`;
+            }
+            loadingEl.innerHTML = `
+                <div class="loading-screen">
+                    <div class="loading-spinner"></div>
+                    <p>Calculando projeção UMAP 2D em segundo plano...</p>
+                    <p class="text-muted" style="font-size: 0.85rem;">Atualizando automaticamente em instantes.</p>
+                </div>
+            `;
+            _umapPollTimer = setTimeout(() => {
+                if (window.location.hash === '#/embeddings') {
+                    _loadEmbeddingPlotly();
+                }
+            }, 2500);
+            return;
+        }
 
         if (!data.points || data.points.length === 0) {
             loadingEl.innerHTML = `

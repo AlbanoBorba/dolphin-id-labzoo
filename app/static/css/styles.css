@@ -151,12 +151,13 @@ body {
 
 .nav-link:hover {
     color: #FFFFFF;
-    background: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.08);
 }
 
 .nav-link.active {
     color: #FFFFFF;
-    background: rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 -2px 0 #38BDF8;
 }
 
 .header-right {

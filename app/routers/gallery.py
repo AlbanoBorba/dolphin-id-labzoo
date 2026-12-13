@@ -217,7 +217,16 @@ def get_embedding_map():
 
     gallery = gallery_service.gallery
     if gallery.size == 0:
-        return {"total_points": 0, "unique_labels": [], "points": []}
+        return {"status": "empty", "total_points": 0, "unique_labels": [], "points": []}
+
+    # Non-blocking status while startup/rebuild UMAP thread is computing
+    if gallery.embedding_map_2d is None and gallery_service.is_umap_computing:
+        return {
+            "status": "computing",
+            "total_points": 0,
+            "unique_labels": [],
+            "points": [],
+        }
 
     # Compute (or return cached) 2D projection
     coords = gallery_service.compute_2d_projection()
@@ -250,6 +259,7 @@ def get_embedding_map():
     unique_labels = sorted(set(gallery.labels))
 
     return {
+        "status": "ready",
         "total_points": len(points),
         "unique_labels": unique_labels,
         "points": points,
@@ -416,6 +426,7 @@ def classify_catalog_image(
 def rebuild_index(db: Session = Depends(get_session)):
     """Rebuild the gallery index from classified catalog data matching the active extractor."""
     stats = gallery_service.rebuild_index_from_db(db)
+    gallery_service.start_2d_projection_async()
     return {"status": "ok", "stats": stats}
 
 
