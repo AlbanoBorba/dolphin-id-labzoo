@@ -200,3 +200,63 @@ def test_review_approve_then_classify_does_not_duplicate_catalog_and_rebuilds_cl
     )
     assert reclass.status_code == 200
     assert session.exec(select(Individual).where(Individual.label == "#99")).first() is not None
+
+
+def test_t23_telemetry_and_local_gps_propagation(
+    client: TestClient, session: Session, tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "app_data_gps")
+    settings.ensure_directories()
+    monkeypatch.setattr(
+        identification,
+        "extract_embedding",
+        lambda _p: torch.tensor([0.0, 1.0, 0.0, 0.0], dtype=torch.float32),
+    )
+    gallery_service._gallery = None
+
+    sess, res1, c1, c2, _ = _seed_session_with_crops(session, tmp_path)
+    res1.image_id = "0123456789abcdef"
+    res1.side = "R"
+    res1.encounter_id = "ENC_S1_20260410_001"
+    res1.gps_lat = -28.4833
+    res1.gps_lon = -48.7833
+    session.add(res1)
+    session.commit()
+
+    # Classify c1 as #12 (rank 2 in top5_matches) with review_duration_ms=4200
+    resp1 = client.post(
+        f"/api/results/crop/{c1.id}/classify",
+        json={"individual_label": "#12", "review_duration_ms": 4200},
+    )
+    assert resp1.status_code == 200
+    assert resp1.json()["rank_of_confirmed"] == 2
+    assert resp1.json()["review_duration_ms"] == 4200
+
+    # Classify c2 as #77 (outside top5_matches -> rank None)
+    resp2 = client.post(
+        f"/api/results/crop/{c2.id}/classify",
+        json={"individual_label": "#77", "review_duration_ms": 9100},
+    )
+    assert resp2.status_code == 200
+    assert resp2.json()["rank_of_confirmed"] is None
+
+    # CSV export includes telemetry & encounter_id, and does NOT leak raw GPS (I-10)
+    csv_resp = client.get(f"/api/export/{sess.id}/csv")
+    assert csv_resp.status_code == 200
+    assert "-28.4833" not in csv_resp.text
+    rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+    assert rows[0]["encounter_id"] == "ENC_S1_20260410_001"
+    assert rows[0]["side"] == "R"
+    assert rows[0]["rank_of_confirmed"] == "2"
+    assert rows[0]["review_duration_ms"] == "4200"
+    assert rows[1]["rank_of_confirmed"] == ""
+
+    # Individual detail exposes local gps_sightings for the offline Plotly map
+    det = client.get("/api/gallery/individuals/%2312")
+    assert det.status_code == 200
+    sightings = det.json()["gps_sightings"]
+    assert len(sightings) == 1
+    assert sightings[0]["lat"] == -28.4833
+    assert sightings[0]["lon"] == -48.7833
+    assert sightings[0]["encounter_id"] == "ENC_S1_20260410_001"
+

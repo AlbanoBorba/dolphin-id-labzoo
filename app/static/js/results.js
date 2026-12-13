@@ -17,11 +17,20 @@ function _sortResults(results) {
 // Main page renderer
 // ═══════════════════════════════════════════════════════════════════════════════
 let _currentSessionId = null;
+let _lastReviewInteractionAt = Date.now();
+
+function _consumeReviewDurationMs() {
+    const now = Date.now();
+    const elapsed = Math.max(0, Math.min(now - _lastReviewInteractionAt, 3600000));
+    _lastReviewInteractionAt = now;
+    return elapsed;
+}
 
 async function renderResultsPage(container, params) {
     const sessionId = params.get('id');
     if (!sessionId) { navigate('#/'); return; }
     _currentSessionId = sessionId;
+    _lastReviewInteractionAt = Date.now();
 
     container.innerHTML = `
         <div class="loading-screen">
@@ -172,9 +181,12 @@ function renderResultsList(results) {
                 </div>
                 <div class="review-crops">
                     <div class="review-crops-header">
-                        <div class="flex items-center gap-3">
+                        <div class="flex items-center gap-3" style="flex-wrap:wrap;">
                             ${statusBadge(r.status)}
                             <span class="review-crop-count">${r.crop_count || crops.length} crop(s) detectados</span>
+                            ${r.encounter_id ? `<span class="badge" style="background:var(--ocean-mist);color:var(--ocean-deep);font-weight:500;">${r.encounter_id}</span>` : ''}
+                            ${r.side ? `<span class="badge" style="background:var(--border-light);color:var(--text-secondary);">Lado ${r.side}</span>` : ''}
+                            ${r.capture_date ? `<span class="text-muted" style="font-size:0.75rem;">📅 ${formatDate(r.capture_date)}</span>` : ''}
                         </div>
                         ${r.status === 'needs_review' ? `
                             <button class="btn btn-ghost btn-sm text-muted" onclick="discardResult(${r.id})">
@@ -233,9 +245,12 @@ function _renderCropItem(c) {
             </button>
         `;
     } else if (c.status === 'classified') {
+        const rankBadge = c.rank_of_confirmed != null
+            ? ` <span class="text-muted" style="font-size:0.75rem;">(Top-${c.rank_of_confirmed})</span>`
+            : ` <span class="text-muted" style="font-size:0.75rem;">(fora do Top-K)</span>`;
         actionsHtml = `
             <span class="crop-card-status" style="color: var(--status-confirmed);">
-                ✅ Classificado como ${c.confirmed_id || '?'}
+                ✅ Classificado como ${c.confirmed_id || '?'}${rankBadge}
             </span>
         `;
     } else if (c.status === 'discarded') {
@@ -267,6 +282,8 @@ function _renderCropItem(c) {
                     <div class="flex items-center gap-2" style="flex-wrap:wrap;">
                         ${yoloClassLabel ? `<span style="font-size:0.7rem;padding:2px 6px;border-radius:4px;background:var(--border-light);color:var(--text-muted);">${yoloClassLabel}</span>` : ''}
                         ${yoloPct != null ? `<span class="crop-card-yolo" title="YOLO confidence">YOLO ${yoloPct}%</span>` : ''}
+                        ${c.aspect_ratio != null && c.aspect_ratio > 3.0 ? `<span class="badge badge-needs_review" title="Razão de aspecto > 3.0 — enquadramento alongado, requer revisão atenta">⚠️ AR ${c.aspect_ratio.toFixed(1)}</span>` : ''}
+                        ${c.is_low_confidence ? `<span class="badge badge-failed" title="Similaridade abaixo do limiar de rejeição configurado">Sem correspondência confiável</span>` : ''}
                     </div>
                 </div>
                 <div class="crop-card-prediction">
@@ -318,7 +335,10 @@ async function filterResults(sessionId) {
 // ═══════════════════════════════════════════════════════════════════════════════
 async function approveCrop(cropId) {
     try {
-        await apiJson(`/api/results/crop/${cropId}/approve`, { method: 'POST' });
+        await apiJson(`/api/results/crop/${cropId}/approve`, {
+            method: 'POST',
+            body: JSON.stringify({ review_duration_ms: _consumeReviewDurationMs() }),
+        });
         await _refreshCropInPlace(cropId);
         showToast('Crop aprovado', 'success');
     } catch (err) {
@@ -330,7 +350,10 @@ async function classifyCrop(cropId, label) {
     try {
         await apiJson(`/api/results/crop/${cropId}/classify`, {
             method: 'POST',
-            body: JSON.stringify({ individual_label: label }),
+            body: JSON.stringify({
+                individual_label: label,
+                review_duration_ms: _consumeReviewDurationMs(),
+            }),
         });
         await _refreshCropInPlace(cropId);
         showToast(`Classificado como ${label}`, 'success');
@@ -341,7 +364,10 @@ async function classifyCrop(cropId, label) {
 
 async function rejectCrop(cropId) {
     try {
-        await apiJson(`/api/results/crop/${cropId}/reject`, { method: 'POST' });
+        await apiJson(`/api/results/crop/${cropId}/reject`, {
+            method: 'POST',
+            body: JSON.stringify({ review_duration_ms: _consumeReviewDurationMs() }),
+        });
         await _refreshCropInPlace(cropId);
         showToast('Crop descartado', 'success');
     } catch (err) {

@@ -30,6 +30,14 @@ class CatalogImage(SQLModel, table=True):
 
     # Stored original image (copied to catalog dir when confirmed)
     original_image_path: str
+    image_id: Optional[str] = Field(default=None, index=True)  # sha256[:16] (I-7)
+
+    # EXIF / Encounter metadata (local only — I-10)
+    capture_date: Optional[datetime] = None
+    gps_lat: Optional[float] = None
+    gps_lon: Optional[float] = None
+    side: Optional[str] = None
+    encounter_id: Optional[str] = Field(default=None, index=True)
 
     # Provenance
     source_session_id: Optional[int] = None
@@ -60,7 +68,9 @@ class CatalogCrop(SQLModel, table=True):
     bbox_w: Optional[int] = None
     bbox_h: Optional[int] = None
 
-    # Embedding for FAISS indexing
-    embedding_json: Optional[str] = None  # JSON array of 512 floats
+    # Embedding for FAISS/cosine indexing (tracks extractor provenance to prevent vector mixing)
+    embedding_json: Optional[str] = None  # JSON array of floats
+    extractor_name: Optional[str] = None  # e.g. "v5" or "miewid"
+    embedding_dim: Optional[int] = None   # e.g. 512 or 2048
 
     created_at: datetime = Field(default_factory=datetime.utcnow)

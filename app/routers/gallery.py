@@ -131,14 +131,32 @@ def get_individual_detail(label: str, db: Session = Depends(get_session)):
     ).all()
 
     catalog_items = []
+    gps_sightings = []
     for ci in catalog_images_rows:
-        catalog_items.append({
+        item = {
             "catalog_image_id": ci.id,
+            "image_id": ci.image_id,
             "original_image_path": ci.original_image_path,
             "has_file": Path(ci.original_image_path).exists(),
+            "capture_date": ci.capture_date.isoformat() if ci.capture_date else None,
+            "gps_lat": ci.gps_lat,
+            "gps_lon": ci.gps_lon,
+            "side": ci.side,
+            "encounter_id": ci.encounter_id,
             "added_at": ci.added_at.isoformat() if ci.added_at else None,
             "source": "catalog" if ci.source_session_id is not None else "pkl_imported",
-        })
+        }
+        catalog_items.append(item)
+        if ci.gps_lat is not None and ci.gps_lon is not None:
+            gps_sightings.append({
+                "catalog_image_id": ci.id,
+                "lat": ci.gps_lat,
+                "lon": ci.gps_lon,
+                "capture_date": item["capture_date"],
+                "encounter_id": ci.encounter_id,
+                "side": ci.side,
+                "image_url": f"/api/gallery/catalog/images/{ci.id}/original",
+            })
 
     # Fallback to in-memory PKL entries ONLY if catalog DB has no entries for this label
     pkl_images = []
@@ -164,6 +182,7 @@ def get_individual_detail(label: str, db: Session = Depends(get_session)):
         "notes": individual.notes if individual else None,
         "pkl_images": pkl_images,
         "catalog_images": catalog_items,
+        "gps_sightings": gps_sightings,
         "total_images": len(catalog_items) if catalog_items else len(pkl_images),
     }
 
@@ -284,7 +303,11 @@ def list_unclassified_catalog_images(db: Session = Depends(get_session)):
         ).one()
         items.append({
             "id": img.id,
+            "image_id": img.image_id,
             "original_image_path": img.original_image_path,
+            "capture_date": img.capture_date.isoformat() if img.capture_date else None,
+            "side": img.side,
+            "encounter_id": img.encounter_id,
             "source_session_id": img.source_session_id,
             "source_result_id": img.source_result_id,
             "crop_count": crop_count,

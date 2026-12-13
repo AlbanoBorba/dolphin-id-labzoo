@@ -31,15 +31,19 @@ class ProcessingResult(SQLModel, table=True):
     # Original image
     original_path: str
     original_filename: str
+    image_id: Optional[str] = Field(default=None, index=True)  # sha256[:16] (I-7)
+    side: Optional[str] = None  # "L" | "R" | None
 
     # Status and crop summary
     status: str = Field(default="pending")  # pending|no_detection|needs_review|cataloged|discarded
     crop_count: int = Field(default=0)
 
-    # EXIF metadata (extracted from original)
+    # EXIF metadata & encounter clustering (T-03 / I-3)
     capture_date: Optional[datetime] = None
     gps_lat: Optional[float] = None
     gps_lon: Optional[float] = None
+    encounter_id: Optional[str] = Field(default=None, index=True)
+    encounter_confidence: Optional[str] = None  # high | low
 
     # Error tracking
     error_message: Optional[str] = None
@@ -81,11 +85,15 @@ class Crop(SQLModel, table=True):
     predicted_id: Optional[str] = None
     match_confidence: Optional[float] = None
     top5_matches: Optional[str] = None  # JSON: [{"id": "#5", "score": 0.87}, ...]
+    aspect_ratio: Optional[float] = None  # bbox_w / bbox_h (difficulty warning when > 3.0)
+    is_low_confidence: Optional[bool] = Field(default=None)  # Open-set rejection flag (T-15.2 hook)
 
-    # Human review
+    # Human review & T-23 telemetry
     confirmed_id: Optional[str] = None
     status: str = Field(default="pending")  # pending|approved|classified|discarded
     reviewer_notes: Optional[str] = None
     reviewed_at: Optional[datetime] = None
+    rank_of_confirmed: Optional[int] = None  # 1-indexed rank in top5_matches, or None if outside
+    review_duration_ms: Optional[int] = None  # Elapsed time in ms to human decision
 
     created_at: datetime = Field(default_factory=datetime.utcnow)

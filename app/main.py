@@ -6,12 +6,13 @@ Serves the API and static frontend from a single process.
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from sqlmodel import Session
 
 from app.config import settings
-from app.database import init_db
+from app.database import get_session, init_db
 from app.routers import sessions, results, gallery, export, browse
 
 # Configure logging
@@ -110,9 +111,10 @@ async def health():
 
 
 @app.get("/api/config")
-async def get_config():
-    """Return current configuration (for frontend display)."""
+async def get_config(db: Session = Depends(get_session)):
+    """Return current configuration and gallery index coverage (for frontend display)."""
     from app.services.gallery import gallery_service
+    idx_status = gallery_service.get_index_status(db)
     return {
         "model_checkpoint": settings.model_checkpoint.name,
         "model_exists": settings.model_checkpoint.exists(),
@@ -120,6 +122,7 @@ async def get_config():
         "gallery_loaded": gallery_service.is_loaded,
         "gallery_individuals": len(gallery_service.gallery.get_individual_labels()) if gallery_service.is_loaded else 0,
         "gallery_images": gallery_service.gallery.size if gallery_service.is_loaded else 0,
+        "index_status": idx_status,
         "yolo_weights": settings.yolo_weights.name,
         "yolo_exists": settings.yolo_weights.exists(),
         "yolo_confidence": settings.yolo_confidence,

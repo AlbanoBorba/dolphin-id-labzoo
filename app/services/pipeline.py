@@ -23,6 +23,7 @@ from app.models.session import ProcessingSession
 from app.models.result import ProcessingResult, Crop
 from app.services import detection, identification
 from app.services.gallery import gallery_service
+from app.services.metadata import EncounterInput, assign_encounters, extract_image_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -63,22 +64,46 @@ def _run_pipeline(session_id: int) -> None:
         if not gallery_service.is_loaded:
             gallery_service.load()
 
-        # Phase 1: Scan and create result entries
-        image_files = [
+        # Phase 1: Scan, extract EXIF/content hash/side, and assign T-03 encounters
+        image_files = sorted(
             f for f in source_dir.rglob("*")
             if f.suffix.lower() in IMAGE_EXTENSIONS and f.is_file()
+        )
+
+        extracted_meta = [(img_path, extract_image_metadata(img_path)) for img_path in image_files]
+        encounter_inputs = [
+            EncounterInput(
+                key=idx,
+                filename=img_path.name,
+                capture_date=meta["capture_date"],
+                gps_lat=meta["gps_lat"],
+                gps_lon=meta["gps_lon"],
+            )
+            for idx, (img_path, meta) in enumerate(extracted_meta)
         ]
+        encounter_map = assign_encounters(
+            encounter_inputs,
+            session_prefix=f"S{session_id}",
+        )
 
         with Session(engine) as db:
             session = db.get(ProcessingSession, session_id)
             session.total_images = len(image_files)
             db.add(session)
 
-            for img_path in image_files:
+            for idx, (img_path, meta) in enumerate(extracted_meta):
+                enc_id, enc_conf = encounter_map.get(idx, (None, None))
                 result = ProcessingResult(
                     session_id=session_id,
                     original_path=str(img_path),
                     original_filename=img_path.name,
+                    image_id=meta["image_id"],
+                    side=meta["side"],
+                    capture_date=meta["capture_date"],
+                    gps_lat=meta["gps_lat"],
+                    gps_lon=meta["gps_lon"],
+                    encounter_id=enc_id,
+                    encounter_confidence=enc_conf,
                     status="pending",
                 )
                 db.add(result)
@@ -178,6 +203,7 @@ def _process_single_image(result: ProcessingResult, crops_dir: Path, db: Session
     # Step 3: Create a Crop entry for each valid detection
     for det in valid_detections:
         bbox = det["bbox"]
+        aspect_ratio = round(bbox[2] / bbox[3], 3) if bbox[3] > 0 else None
 
         crop = Crop(
             result_id=result.id,
@@ -189,6 +215,7 @@ def _process_single_image(result: ProcessingResult, crops_dir: Path, db: Session
             bbox_y=bbox[1],
             bbox_w=bbox[2],
             bbox_h=bbox[3],
+            aspect_ratio=aspect_ratio,
             status="pending",
         )
 

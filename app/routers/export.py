@@ -62,23 +62,38 @@ def export_csv(session_id: int, db: Session = Depends(get_session)):
     writer = csv.writer(output)
     writer.writerow([
         "filename",
+        "image_id",
+        "encounter_id",
+        "capture_date",
+        "side",
         "result_status",
         "crop_index",
         "crop_status",
+        "aspect_ratio",
         "yolo_confidence",
         "yolo_class",
         "predicted_id",
         "match_confidence",
         "confirmed_id",
+        "rank_of_confirmed",
+        "review_duration_ms",
         "reviewer_notes",
         "reviewed_at",
     ])
 
     for res, crops in rows:
+        cap_iso = res.capture_date.isoformat() if res.capture_date else ""
         if not crops:
             writer.writerow([
                 res.original_filename,
+                res.image_id or "",
+                res.encounter_id or "",
+                cap_iso,
+                res.side or "",
                 res.status,
+                "",
+                "",
+                "",
                 "",
                 "",
                 "",
@@ -94,14 +109,21 @@ def export_csv(session_id: int, db: Session = Depends(get_session)):
         for crop in crops:
             writer.writerow([
                 res.original_filename,
+                res.image_id or "",
+                res.encounter_id or "",
+                cap_iso,
+                res.side or "",
                 res.status,
                 crop.crop_index,
                 crop.status,
+                f"{crop.aspect_ratio:.3f}" if crop.aspect_ratio is not None else "",
                 f"{crop.yolo_confidence:.4f}" if crop.yolo_confidence is not None else "",
                 crop.yolo_class or "",
                 crop.predicted_id or "",
                 f"{crop.match_confidence:.4f}" if crop.match_confidence is not None else "",
                 crop.confirmed_id or "",
+                crop.rank_of_confirmed if crop.rank_of_confirmed is not None else "",
+                crop.review_duration_ms if crop.review_duration_ms is not None else "",
                 _sanitize_csv_cell(crop.reviewer_notes or ""),
                 crop.reviewed_at.isoformat() if crop.reviewed_at else "",
             ])

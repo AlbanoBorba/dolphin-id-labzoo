@@ -26,9 +26,29 @@ router = APIRouter(prefix="/api/results", tags=["Results"])
 # ---------------------------------------------------------------------------
 
 class ClassifyRequest(BaseModel):
-    """Request to classify a crop to a known individual."""
+    """Request to classify a crop to a known or new individual."""
     individual_label: str
     notes: Optional[str] = None
+    review_duration_ms: Optional[int] = None
+
+
+class ReviewActionRequest(BaseModel):
+    """Optional telemetry payload for approve/reject human review actions."""
+    review_duration_ms: Optional[int] = None
+
+
+def _compute_rank_of_confirmed(top5_matches_json: str | None, confirmed_label: str) -> int | None:
+    """Return 1-indexed rank of confirmed_label in the suggested Top-K list, or None if absent."""
+    if not top5_matches_json:
+        return None
+    try:
+        matches = json.loads(top5_matches_json)
+    except (ValueError, TypeError):
+        return None
+    for idx, item in enumerate(matches, start=1):
+        if str(item.get("id", "")).strip() == confirmed_label:
+            return idx
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +116,10 @@ def get_result_crops(result_id: int, db: Session = Depends(get_session)):
             "status": c.status,
             "reviewer_notes": c.reviewer_notes,
             "reviewed_at": c.reviewed_at.isoformat() if c.reviewed_at else None,
+            "rank_of_confirmed": c.rank_of_confirmed,
+            "review_duration_ms": c.review_duration_ms,
+            "aspect_ratio": c.aspect_ratio,
+            "is_low_confidence": c.is_low_confidence,
         })
 
     return {
@@ -148,7 +172,11 @@ def serve_crop_image(crop_id: int, db: Session = Depends(get_session)):
 
 
 @router.post("/crop/{crop_id}/approve")
-def approve_crop(crop_id: int, db: Session = Depends(get_session)):
+def approve_crop(
+    crop_id: int,
+    req: Optional[ReviewActionRequest] = None,
+    db: Session = Depends(get_session),
+):
     """
     Approve a crop without assigning an individual.
 
@@ -167,6 +195,8 @@ def approve_crop(crop_id: int, db: Session = Depends(get_session)):
 
     crop.status = "approved"
     crop.reviewed_at = datetime.utcnow()
+    if req and req.review_duration_ms is not None and req.review_duration_ms >= 0:
+        crop.review_duration_ms = req.review_duration_ms
     db.add(crop)
     db.commit()
 
@@ -183,6 +213,7 @@ def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_
     """
     Approve and classify a crop, assigning it to a known (or new) individual.
 
+    Records T-23 review telemetry: rank_of_confirmed (1..K or None) and review_duration_ms.
     If the crop was previously approved/classified into the catalog, updates the
     existing catalog entry in place instead of creating duplicate files/rows.
     """
@@ -202,11 +233,15 @@ def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_
         raise HTTPException(status_code=404, detail="Parent result not found")
 
     already_in_catalog = crop.status in ("approved", "classified")
+    rank_of_confirmed = _compute_rank_of_confirmed(crop.top5_matches, label)
 
     crop.status = "classified"
     crop.confirmed_id = label
     crop.reviewer_notes = req.notes
     crop.reviewed_at = datetime.utcnow()
+    crop.rank_of_confirmed = rank_of_confirmed
+    if req.review_duration_ms is not None and req.review_duration_ms >= 0:
+        crop.review_duration_ms = req.review_duration_ms
     db.add(crop)
     db.commit()
 
@@ -240,11 +275,17 @@ def classify_crop(crop_id: int, req: ClassifyRequest, db: Session = Depends(get_
         "crop_id": crop.id,
         "new_status": "classified",
         "confirmed_id": label,
+        "rank_of_confirmed": rank_of_confirmed,
+        "review_duration_ms": crop.review_duration_ms,
     }
 
 
 @router.post("/crop/{crop_id}/reject")
-def reject_crop(crop_id: int, db: Session = Depends(get_session)):
+def reject_crop(
+    crop_id: int,
+    req: Optional[ReviewActionRequest] = None,
+    db: Session = Depends(get_session),
+):
     """
     Discard a crop (e.g. false positive detection).
 
@@ -257,6 +298,8 @@ def reject_crop(crop_id: int, db: Session = Depends(get_session)):
 
     crop.status = "discarded"
     crop.reviewed_at = datetime.utcnow()
+    if req and req.review_duration_ms is not None and req.review_duration_ms >= 0:
+        crop.review_duration_ms = req.review_duration_ms
     db.add(crop)
     db.commit()
 

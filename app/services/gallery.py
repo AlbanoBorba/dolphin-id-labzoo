@@ -327,10 +327,16 @@ class GalleryService:
             if existing is None:
                 db.add(Individual(label=individual_label))
 
-        # Create CatalogImage
+        # Create CatalogImage (propagating EXIF/encounter metadata locally — I-10)
         catalog_image = CatalogImage(
             individual_label=individual_label,
             original_image_path=str(original_dest),
+            image_id=result.image_id,
+            capture_date=result.capture_date,
+            gps_lat=result.gps_lat,
+            gps_lon=result.gps_lon,
+            side=result.side,
+            encounter_id=result.encounter_id,
             source_session_id=result.session_id,
             source_result_id=result.id,
         )

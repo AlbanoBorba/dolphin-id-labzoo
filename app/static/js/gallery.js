@@ -2,6 +2,8 @@
  * DolphinID — Gallery explorer & Embedding visualization
  */
 
+let _galleryActiveTab = 'individuals';
+
 async function renderGalleryPage(container) {
     container.innerHTML = `
         <div class="loading-screen">
@@ -11,31 +13,62 @@ async function renderGalleryPage(container) {
     `;
 
     try {
-        const data = await apiJson('/api/gallery/individuals');
+        const [data, indexStatus, unclassifiedData] = await Promise.all([
+            apiJson('/api/gallery/individuals'),
+            apiJson('/api/gallery/index-status').catch(() => ({ indexed: 0, total_in_db: 0, unclassified_in_db: 0, needs_rebuild: false })),
+            apiJson('/api/gallery/catalog/unclassified').catch(() => ({ total: 0, images: [] })),
+        ]);
+
+        const totalImages = data.total_images ?? data.individuals.reduce((acc, ind) => acc + (ind.total_images || 0), 0);
+        const unclassifiedCount = unclassifiedData.total ?? data.unclassified_count ?? 0;
+
+        const rebuildBanner = indexStatus.needs_rebuild ? `
+            <div class="card mb-6" style="border-left: 4px solid #D97706; background: #FFFBEB;">
+                <div class="card-body flex items-center justify-between" style="padding: 12px 20px; gap: 16px; flex-wrap: wrap;">
+                    <div>
+                        <strong>Índice de busca desatualizado:</strong>
+                        ${indexStatus.indexed} vetores no índice atual vs. ${indexStatus.total_in_db} crops classificados no catálogo.
+                    </div>
+                    <button class="btn btn-primary btn-sm" id="btn-rebuild-index" onclick="triggerRebuildIndex()">
+                        🔄 Reconstruir Índice
+                    </button>
+                </div>
+            </div>
+        ` : '';
 
         container.innerHTML = `
             <div class="page-header">
-                <h1 class="page-title">Galeria de Indivíduos</h1>
-                <p class="page-subtitle">${data.total_individuals} indivíduos conhecidos · ${data.total_images} fotos de referência na galeria</p>
+                <div class="flex items-center justify-between" style="flex-wrap:wrap;gap:12px;">
+                    <div>
+                        <h1 class="page-title">Galeria de Indivíduos</h1>
+                        <p class="page-subtitle">
+                            ${data.total_individuals} indivíduos conhecidos · ${totalImages} fotos no catálogo
+                            · Índice ativo: ${indexStatus.indexed}/${indexStatus.total_in_db} crops classificados
+                        </p>
+                    </div>
+                    <div class="flex gap-2">
+                        <button class="btn ${_galleryActiveTab === 'individuals' ? 'btn-primary' : 'btn-secondary'} btn-sm"
+                                onclick="_switchGalleryTab('individuals')">
+                            🐬 Indivíduos (${data.total_individuals})
+                        </button>
+                        <button class="btn ${_galleryActiveTab === 'unclassified' ? 'btn-primary' : 'btn-secondary'} btn-sm"
+                                onclick="_switchGalleryTab('unclassified')">
+                            🏷️ Não classificados (${unclassifiedCount})
+                        </button>
+                        <button class="btn btn-ghost btn-sm" onclick="triggerRebuildIndex()" title="Reconstruir índice a partir do banco SQLite">
+                            🔄 Rebuild
+                        </button>
+                    </div>
+                </div>
             </div>
 
-            <div class="gallery-grid">
-                ${data.individuals.map(ind => `
-                    <div class="gallery-card" onclick="navigate('#/gallery/individual?label=${encodeURIComponent(ind.label)}')">
-                        <img class="gallery-card-image" 
-                             src="${ind.sample_image_url || `/api/gallery/individuals/${encodeURIComponent(ind.label)}/image/0`}" 
-                             alt="${ind.label}"
-                             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
-                             loading="lazy">
-                        <div style="display:none; width:100%; height:200px; align-items:center; justify-content:center; background:var(--border-light); color:var(--text-muted); font-size:3rem;">
-                            🐬
-                        </div>
-                        <div class="gallery-card-body">
-                            <div class="gallery-card-title">${ind.label}</div>
-                            <div class="gallery-card-meta">${ind.total_images} fotos na galeria</div>
-                        </div>
-                    </div>
-                `).join('')}
+            ${rebuildBanner}
+
+            <div id="gallery-tab-content">
+                ${_galleryActiveTab === 'unclassified'
+                    ? _renderUnclassifiedGrid(unclassifiedData.images || [])
+                    : _renderIndividualsGrid(data.individuals || [])
+                }
             </div>
         `;
     } catch (err) {
@@ -47,6 +80,100 @@ async function renderGalleryPage(container) {
                 <p class="text-muted mt-4">Execute <code class="font-mono">python scripts/setup_artifacts.py</code> para configurar os artefatos.</p>
             </div>
         `;
+    }
+}
+
+function _switchGalleryTab(tab) {
+    _galleryActiveTab = tab;
+    const app = document.getElementById('app');
+    if (app) renderGalleryPage(app);
+}
+
+function _renderIndividualsGrid(individuals) {
+    if (!individuals.length) {
+        return `<div class="empty-state"><div class="empty-state-text">Nenhum indivíduo catalogado ainda</div></div>`;
+    }
+    return `
+        <div class="gallery-grid">
+            ${individuals.map(ind => `
+                <div class="gallery-card" onclick="navigate('#/gallery/individual?label=${encodeURIComponent(ind.label)}')">
+                    <img class="gallery-card-image"
+                         src="${ind.sample_image_url || `/api/gallery/individuals/${encodeURIComponent(ind.label)}/image/0`}"
+                         alt="${ind.label}"
+                         onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+                         loading="lazy">
+                    <div style="display:none; width:100%; height:200px; align-items:center; justify-content:center; background:var(--border-light); color:var(--text-muted); font-size:3rem;">
+                        🐬
+                    </div>
+                    <div class="gallery-card-body">
+                        <div class="gallery-card-title">${ind.label}</div>
+                        <div class="gallery-card-meta">${ind.total_images} fotos na galeria</div>
+                    </div>
+                </div>
+            `).join('')}
+        </div>
+    `;
+}
+
+function _renderUnclassifiedGrid(images) {
+    if (!images.length) {
+        return `
+            <div class="empty-state">
+                <div class="empty-state-icon">✅</div>
+                <div class="empty-state-text">Nenhuma foto aguardando classificação</div>
+                <p class="text-muted">Crops aprovados sem ID durante a revisão aparecem aqui para classificação posterior.</p>
+            </div>
+        `;
+    }
+    return `
+        <div class="gallery-grid" style="grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));">
+            ${images.map(img => `
+                <div class="gallery-card">
+                    <img class="gallery-card-image"
+                         src="/api/gallery/catalog/images/${img.id}/original"
+                         alt="Catalog #${img.id}"
+                         style="height:180px;"
+                         loading="lazy">
+                    <div class="gallery-card-body">
+                        <div class="gallery-card-meta" style="margin-bottom:6px;">
+                            ${img.encounter_id ? `<span>${img.encounter_id}</span> · ` : ''}
+                            ${img.capture_date ? formatDate(img.capture_date) : `Adicionada ${formatDate(img.added_at)}`}
+                        </div>
+                        <button class="btn btn-primary btn-sm" style="width:100%;" onclick="promptClassifyCatalogImage(${img.id})">
+                            🏷️ Atribuir ID...
+                        </button>
+                    </div>
+                </div>
+            `).join('')}
+        </div>
+    `;
+}
+
+async function promptClassifyCatalogImage(imageId) {
+    const label = prompt('Digite o ID do indivíduo (ex: #5 ou novo código):');
+    if (!label || !label.trim()) return;
+    try {
+        await apiJson(`/api/gallery/catalog/images/${imageId}/classify`, {
+            method: 'POST',
+            body: JSON.stringify({ individual_label: label.trim() }),
+        });
+        showToast(`Imagem classificada como ${label.trim()}. Clique em Rebuild para atualizar o índice.`, 'success');
+        const app = document.getElementById('app');
+        if (app) await renderGalleryPage(app);
+    } catch (err) {
+        showToast('Erro ao classificar imagem: ' + err.message, 'error');
+    }
+}
+
+async function triggerRebuildIndex() {
+    try {
+        const res = await apiJson('/api/gallery/rebuild-index', { method: 'POST' });
+        showToast(`Índice reconstruído: ${res.stats.total_entries} vetores (${res.stats.total_individuals} indivíduos)`, 'success');
+        await updateSystemStatus();
+        const app = document.getElementById('app');
+        if (app) await renderGalleryPage(app);
+    } catch (err) {
+        showToast('Erro ao reconstruir índice: ' + err.message, 'error');
     }
 }
 
@@ -83,6 +210,27 @@ async function renderIndividualPage(container, params) {
 
         const imageUrls = allImages.map(img => img.url);
 
+        const gpsSightings = data.gps_sightings || [];
+        const gpsSection = gpsSightings.length > 0 ? `
+            <div class="card mb-6">
+                <div class="card-header">
+                    <h2>🗺️ Mapa Local de Avistamentos (GPS)</h2>
+                    <span class="badge badge-completed">${gpsSightings.length} ponto(s) georreferenciado(s) · 100% local (I-10)</span>
+                </div>
+                <div class="card-body">
+                    <div id="individual-gps-map" style="width:100%; height:340px;"></div>
+                </div>
+            </div>
+        ` : `
+            <div class="card mb-6" style="background:var(--surface);">
+                <div class="card-body" style="padding: 12px 20px;">
+                    <span class="text-muted" style="font-size:0.85rem;">
+                        🗺️ Sem coordenadas GPS registradas para este indivíduo ainda. Novas fotos catalogadas com EXIF GPS aparecerão automaticamente neste mapa local.
+                    </span>
+                </div>
+            </div>
+        `;
+
         container.innerHTML = `
             <div class="page-header">
                 <div class="flex items-center justify-between">
@@ -93,6 +241,8 @@ async function renderIndividualPage(container, params) {
                     <button class="btn btn-ghost" onclick="navigate('#/gallery')">← Voltar à Galeria</button>
                 </div>
             </div>
+
+            ${gpsSection}
 
             <div class="gallery-grid" style="grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));">
                 ${allImages.map((img, i) => `
@@ -116,6 +266,10 @@ async function renderIndividualPage(container, params) {
                 `).join('')}
             </div>
         `;
+
+        if (gpsSightings.length > 0 && typeof Plotly !== 'undefined') {
+            _renderLocalGpsMap('individual-gps-map', gpsSightings, data.label);
+        }
     } catch (err) {
         container.innerHTML = `
             <div class="empty-state">
@@ -410,6 +564,53 @@ function _closeGalleryLightbox() {
         _galleryLightbox.overlay = null;
     }
     document.removeEventListener('keydown', _galleryLightboxKeyHandler);
+}
+
+function _renderLocalGpsMap(containerId, sightings, label) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+
+    const lons = sightings.map(s => s.lon);
+    const lats = sightings.map(s => s.lat);
+    const texts = sightings.map(s => {
+        const dt = s.capture_date ? formatDate(s.capture_date) : 'Data desconhecida';
+        const enc = s.encounter_id || 'Sem encontro';
+        const side = s.side ? ` · Lado ${s.side}` : '';
+        return `<b>${label}</b><br>${dt}${side}<br>${enc}<br>Lat: ${s.lat.toFixed(5)}, Lon: ${s.lon.toFixed(5)}`;
+    });
+    const urls = sightings.map(s => s.image_url);
+
+    const trace = {
+        x: lons,
+        y: lats,
+        mode: 'markers+lines',
+        type: 'scatter',
+        name: label,
+        text: texts,
+        customdata: urls,
+        line: { color: 'rgba(27, 107, 147, 0.35)', width: 1.5, dash: 'dot' },
+        marker: { size: 11, color: '#0A3D62', line: { width: 2, color: '#FFFFFF' } },
+        hovertemplate: '%{text}<extra></extra>',
+    };
+
+    const layout = {
+        font: { family: "'Inter', sans-serif", color: '#1D2D44' },
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: '#F0F7FA',
+        margin: { t: 16, r: 20, b: 48, l: 64 },
+        xaxis: { title: 'Longitude (°)', gridcolor: '#D7E6EE', zeroline: false },
+        yaxis: { title: 'Latitude (°)', gridcolor: '#D7E6EE', zeroline: false, scaleanchor: 'x', scaleratio: 1 },
+        hovermode: 'closest',
+        height: 320,
+    };
+
+    Plotly.newPlot(el, [trace], layout, { responsive: true, displaylogo: false });
+    el.on('plotly_click', (eventData) => {
+        if (eventData.points && eventData.points.length > 0) {
+            const url = eventData.points[0].customdata;
+            if (url) _openEmbeddingPhotoModal(url, label);
+        }
+    });
 }
 
 function _galleryLightboxKeyHandler(e) {
