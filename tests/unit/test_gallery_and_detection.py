@@ -104,7 +104,9 @@ def test_rebuild_index_from_db_excludes_unclassified_crops(session: Session):
 
     svc = GalleryService()
     stats = svc.rebuild_index_from_db(session)
-    assert stats == {"total_entries": 1, "total_individuals": 1}
+    assert stats["total_entries"] == 1
+    assert stats["total_individuals"] == 1
+    assert stats["skipped_incompatible"] == 0
     assert svc.gallery.labels == ["#10"]
 
     idx_status = svc.get_index_status(session)

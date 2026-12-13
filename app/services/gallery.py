@@ -257,11 +257,13 @@ class GalleryService:
             db.add(catalog_image)
             db.flush()  # Need the id for CatalogCrop FK
 
-            # Create CatalogCrop with the embedding
+            # Create CatalogCrop with the embedding and extractor provenance
             catalog_crop = CatalogCrop(
                 catalog_image_id=catalog_image.id,
                 crop_path=resolved_path,
                 embedding_json=json.dumps(entry.embedding.tolist()),
+                extractor_name="v5",
+                embedding_dim=int(entry.embedding.shape[0]),
                 bbox_x=None,
                 bbox_y=None,
                 bbox_w=None,
@@ -343,9 +345,10 @@ class GalleryService:
         db.add(catalog_image)
         db.flush()
 
-        # Extract fresh embedding from the crop
+        # Extract fresh embedding from the crop using the active extractor
         embedding = identification.extract_embedding(str(crop_dest))
         embedding_json = json.dumps(embedding.tolist())
+        active_ext = settings.extractor_name.strip().lower()
 
         # Create CatalogCrop
         catalog_crop = CatalogCrop(
@@ -356,6 +359,8 @@ class GalleryService:
             bbox_w=crop.bbox_w,
             bbox_h=crop.bbox_h,
             embedding_json=embedding_json,
+            extractor_name=active_ext,
+            embedding_dim=int(embedding.numel()),
         )
         db.add(catalog_crop)
         db.commit()
@@ -366,15 +371,16 @@ class GalleryService:
         )
         return catalog_image
 
-    def rebuild_index_from_db(self, db: Session) -> dict:
+    def rebuild_index_from_db(self, db: Session, extractor_name: str | None = None) -> dict:
         """
-        Rebuild the in-memory gallery index from classified catalog entries in DB.
+        Rebuild the in-memory gallery index from classified catalog entries in DB
+        matching the active extractor (preventing mixed embedding spaces).
 
-        Queries only CatalogCrop entries with non-null embedding_json whose
-        parent CatalogImage has an assigned individual_label (unclassified crops
-        are intentionally excluded so they never pollute identity suggestions).
+        Legacy rows with extractor_name IS NULL are treated as 'v5'.
         """
         from app.models.catalog import CatalogImage, CatalogCrop
+
+        target_ext = (extractor_name or settings.extractor_name).strip().lower()
 
         statement = (
             select(CatalogCrop, CatalogImage)
@@ -388,13 +394,26 @@ class GalleryService:
         embeddings_list: list[torch.Tensor] = []
         labels: list[str] = []
         individuals: dict[str, list[int]] = {}
+        skipped_incompatible = 0
+        expected_dim: int | None = None
 
         for catalog_crop, catalog_image in rows:
             label = (catalog_image.individual_label or "").strip()
             if not label or label.lower() == "unclassified":
                 continue
 
+            crop_ext = (catalog_crop.extractor_name or "v5").strip().lower()
+            if crop_ext != target_ext:
+                skipped_incompatible += 1
+                continue
+
             embedding = np.array(json.loads(catalog_crop.embedding_json), dtype=np.float32)
+            if expected_dim is None:
+                expected_dim = int(embedding.shape[0])
+            elif int(embedding.shape[0]) != expected_dim:
+                skipped_incompatible += 1
+                continue
+
             idx = len(entries)
             entries.append(GalleryEntry(
                 label=label,
@@ -409,10 +428,11 @@ class GalleryService:
                 individuals[label] = []
             individuals[label].append(idx)
 
+        fallback_dim = settings.active_embedding_dim
         embeddings_tensor = (
             torch.stack(embeddings_list)
             if embeddings_list
-            else torch.empty(0, settings.embedding_size)
+            else torch.empty(0, fallback_dim)
         )
 
         self._gallery = GalleryData(
@@ -426,31 +446,81 @@ class GalleryService:
         stats = {
             "total_entries": len(entries),
             "total_individuals": len(individuals),
+            "extractor_name": target_ext,
+            "skipped_incompatible": skipped_incompatible,
         }
         logger.info(
-            f"Gallery index rebuilt from DB: {stats['total_entries']} entries, "
-            f"{stats['total_individuals']} individuals"
+            "Gallery index rebuilt from DB (%s): %d entries, %d individuals, %d skipped",
+            target_ext,
+            stats["total_entries"],
+            stats["total_individuals"],
+            skipped_incompatible,
         )
         return stats
 
+    def reextract_catalog_embeddings(self, db: Session) -> dict:
+        """
+        Re-extract embeddings for all catalog crops using the currently configured
+        extractor, update DB provenance, and rebuild the in-memory index.
+        """
+        from app.models.catalog import CatalogCrop
+        from app.services import identification
+
+        active_ext = settings.extractor_name.strip().lower()
+        crops = db.exec(select(CatalogCrop)).all()
+
+        updated = 0
+        failed = 0
+        for cc in crops:
+            crop_path = Path(cc.crop_path)
+            if not crop_path.exists():
+                failed += 1
+                continue
+            try:
+                emb = identification.extract_embedding(crop_path)
+                cc.embedding_json = json.dumps(emb.tolist())
+                cc.extractor_name = active_ext
+                cc.embedding_dim = int(emb.numel())
+                db.add(cc)
+                updated += 1
+            except Exception as exc:
+                logger.warning("Failed to re-extract embedding for CatalogCrop %s: %s", cc.id, exc)
+                failed += 1
+
+        db.commit()
+        stats = self.rebuild_index_from_db(db, extractor_name=active_ext)
+        return {
+            "extractor_name": active_ext,
+            "updated_crops": updated,
+            "failed_crops": failed,
+            "index_stats": stats,
+        }
+
     def get_index_status(self, db: Session) -> dict:
         """
-        Return current index status: indexed vs classified DB counts.
-
-        Unclassified crops are tracked separately and are not part of the
-        matching index until assigned an individual label.
+        Return current index status: indexed vs classified DB counts for active extractor.
         """
         from app.models.catalog import CatalogCrop, CatalogImage
         from sqlmodel import func
 
+        active_ext = settings.extractor_name.strip().lower()
         indexed = self._gallery.size if self._gallery else 0
 
-        total_in_db = db.exec(
-            select(func.count(CatalogCrop.id))
+        classified_rows = db.exec(
+            select(CatalogCrop.extractor_name)
             .join(CatalogImage, CatalogCrop.catalog_image_id == CatalogImage.id)
             .where(CatalogCrop.embedding_json.isnot(None))  # noqa: E711
             .where(CatalogImage.individual_label.isnot(None))  # noqa: E711
-        ).one()
+        ).all()
+
+        compatible_in_db = 0
+        incompatible_in_db = 0
+        for ext_name in classified_rows:
+            norm = (ext_name or "v5").strip().lower()
+            if norm == active_ext:
+                compatible_in_db += 1
+            else:
+                incompatible_in_db += 1
 
         unclassified_in_db = db.exec(
             select(func.count(CatalogImage.id))
@@ -458,10 +528,12 @@ class GalleryService:
         ).one()
 
         return {
+            "extractor_name": active_ext,
             "indexed": indexed,
-            "total_in_db": total_in_db,
+            "total_in_db": compatible_in_db,
+            "incompatible_in_db": incompatible_in_db,
             "unclassified_in_db": unclassified_in_db,
-            "needs_rebuild": indexed != total_in_db,
+            "needs_rebuild": indexed != compatible_in_db,
         }
 
 

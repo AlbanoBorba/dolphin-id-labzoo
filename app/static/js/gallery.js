@@ -36,6 +36,20 @@ async function renderGalleryPage(container) {
             </div>
         ` : '';
 
+        const incompatibleBanner = (indexStatus.incompatible_in_db || 0) > 0 ? `
+            <div class="card mb-6" style="border-left: 4px solid #C44234; background: #FEF2F2;">
+                <div class="card-body flex items-center justify-between" style="padding: 12px 20px; gap: 16px; flex-wrap: wrap;">
+                    <div>
+                        <strong>Troca de extrator detectada (${indexStatus.extractor_name || 'ativo'}):</strong>
+                        ${indexStatus.incompatible_in_db} crop(s) no catálogo foram extraídos com outro modelo e ficaram fora do índice para evitar mistura de espaços vetoriais.
+                    </div>
+                    <button class="btn btn-danger btn-sm" onclick="triggerReextractEmbeddings()">
+                        ⚡ Re-extrair Embeddings
+                    </button>
+                </div>
+            </div>
+        ` : '';
+
         container.innerHTML = `
             <div class="page-header">
                 <div class="flex items-center justify-between" style="flex-wrap:wrap;gap:12px;">
@@ -43,7 +57,7 @@ async function renderGalleryPage(container) {
                         <h1 class="page-title">Galeria de Indivíduos</h1>
                         <p class="page-subtitle">
                             ${data.total_individuals} indivíduos conhecidos · ${totalImages} fotos no catálogo
-                            · Índice ativo: ${indexStatus.indexed}/${indexStatus.total_in_db} crops classificados
+                            · Índice ativo (${indexStatus.extractor_name || 'v5'}): ${indexStatus.indexed}/${indexStatus.total_in_db} crops classificados
                         </p>
                     </div>
                     <div class="flex gap-2">
@@ -62,6 +76,7 @@ async function renderGalleryPage(container) {
                 </div>
             </div>
 
+            ${incompatibleBanner}
             ${rebuildBanner}
 
             <div id="gallery-tab-content">
@@ -177,6 +192,20 @@ async function triggerRebuildIndex() {
     }
 }
 
+async function triggerReextractEmbeddings() {
+    if (!confirm('Re-extrair todos os embeddings do catálogo com o extrator ativo? Isso pode levar alguns minutos dependendo do tamanho do catálogo.')) return;
+    try {
+        showToast('Re-extraindo embeddings do catálogo...', 'info');
+        const res = await apiJson('/api/gallery/reextract-embeddings', { method: 'POST' });
+        showToast(`Re-extração concluída (${res.extractor_name}): ${res.updated_crops} atualizados, ${res.failed_crops} falhas.`, 'success');
+        await updateSystemStatus();
+        const app = document.getElementById('app');
+        if (app) await renderGalleryPage(app);
+    } catch (err) {
+        showToast('Erro ao re-extrair embeddings: ' + err.message, 'error');
+    }
+}
+
 async function renderIndividualPage(container, params) {
     const label = params.get('label');
     if (!label) {
@@ -282,10 +311,11 @@ async function renderIndividualPage(container, params) {
 }
 
 async function renderEmbeddingsPage(container) {
+    const cfg = await apiJson('/api/config').catch(() => ({ extractor_name: 'v5', embedding_dim: 512 }));
     container.innerHTML = `
         <div class="page-header">
             <h1 class="page-title">Espaço Latente</h1>
-            <p class="page-subtitle">Projeção UMAP dos embeddings (vetores de 512 dimensões → 2D). Cada ponto é uma foto, colorida pelo indivíduo. Clique em um ponto para ver a foto.</p>
+            <p class="page-subtitle">Projeção UMAP dos embeddings (${cfg.extractor_name || 'v5'}, ${cfg.embedding_dim || 512} dimensões → 2D). Cada ponto é uma foto, colorida pelo indivíduo. Clique em um ponto para ver a foto.</p>
         </div>
 
         <div class="card">

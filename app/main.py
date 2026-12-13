@@ -116,6 +116,10 @@ async def get_config(db: Session = Depends(get_session)):
     from app.services.gallery import gallery_service
     idx_status = gallery_service.get_index_status(db)
     return {
+        "extractor_name": settings.extractor_name,
+        "embedding_dim": settings.active_embedding_dim,
+        "preprocess_name": settings.active_preprocess_name,
+        "rejection_threshold": settings.rejection_threshold,
         "model_checkpoint": settings.model_checkpoint.name,
         "model_exists": settings.model_checkpoint.exists(),
         "gallery_file": settings.gallery_pkl.name,

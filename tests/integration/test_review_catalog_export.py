@@ -158,7 +158,8 @@ def test_review_approve_then_classify_does_not_duplicate_catalog_and_rebuilds_cl
     # Unclassified crop must NOT enter matching index on rebuild
     reb0 = client.post("/api/gallery/rebuild-index")
     assert reb0.status_code == 200
-    assert reb0.json()["stats"] == {"total_entries": 0, "total_individuals": 0}
+    assert reb0.json()["stats"]["total_entries"] == 0
+    assert reb0.json()["stats"]["total_individuals"] == 0
 
     # Now classify c1 as #5 -> updates existing CatalogImage in place (still 1 CatalogImage!)
     r2 = client.post(
@@ -176,7 +177,8 @@ def test_review_approve_then_classify_does_not_duplicate_catalog_and_rebuilds_cl
     # Rebuild index -> now #5 is indexed once
     reb1 = client.post("/api/gallery/rebuild-index")
     assert reb1.status_code == 200
-    assert reb1.json()["stats"] == {"total_entries": 1, "total_individuals": 1}
+    assert reb1.json()["stats"]["total_entries"] == 1
+    assert reb1.json()["stats"]["total_individuals"] == 1
 
     # Gallery listing must NOT double-count and must include total_images
     gal = client.get("/api/gallery/individuals")

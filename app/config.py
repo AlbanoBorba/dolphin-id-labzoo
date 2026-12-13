@@ -47,9 +47,27 @@ class Settings(BaseSettings):
     yolo_crop_padding: int = 20
     yolo_classes: list[str] = ["dolphin", "dorsal fin", "dolphin dorsal fin", "cetacean"]
 
-    # --- Inference ---
+    # --- Inference & Open-Set Rejection ---
+    extractor_name: str = "v5"  # "v5" (EfficientNet-B0 512-d) | "miewid" (MiewID-msv3 2048-d)
+    miewid_model_id: str = "conservationxlabs/miewid-msv3"
+    miewid_weights_path: Path | None = None
     embedding_size: int = 512
     top_k_matches: int = 5
+    # Disabled (None) until T-15.2 calibrates an operational threshold on verified open-set data
+    rejection_threshold: float | None = None
+
+    @property
+    def active_embedding_dim(self) -> int:
+        if self.extractor_name.lower() == "miewid":
+            return 2048
+        return self.embedding_size
+
+    @property
+    def active_preprocess_name(self) -> str:
+        """Native preprocessing contract per checkpoint (Invariant I-17)."""
+        if self.extractor_name.lower() == "miewid":
+            return "resize_direct_440"
+        return "center_crop_224"
 
     model_config = SettingsConfigDict(
         env_prefix="DOLPHIN_ID_",

@@ -228,6 +228,8 @@ def _process_single_image(result: ProcessingResult, crops_dir: Path, db: Session
                 crop.predicted_id = matches[0]["id"]
                 crop.match_confidence = matches[0]["score"]
                 crop.top5_matches = json.dumps(matches)
+                if settings.rejection_threshold is not None:
+                    crop.is_low_confidence = matches[0]["score"] < settings.rejection_threshold
         except Exception as e:
             logger.warning(
                 f"Embedding/matching failed for crop {crop.crop_index} "

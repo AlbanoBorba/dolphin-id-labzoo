@@ -414,13 +414,20 @@ def classify_catalog_image(
 
 @router.post("/rebuild-index")
 def rebuild_index(db: Session = Depends(get_session)):
-    """Rebuild the FAISS index from catalog data stored in the database."""
+    """Rebuild the gallery index from classified catalog data matching the active extractor."""
     stats = gallery_service.rebuild_index_from_db(db)
     return {"status": "ok", "stats": stats}
 
 
+@router.post("/reextract-embeddings")
+def reextract_embeddings(db: Session = Depends(get_session)):
+    """Re-extract catalog embeddings with the currently active extractor and rebuild index."""
+    result = gallery_service.reextract_catalog_embeddings(db)
+    return {"status": "ok", **result}
+
+
 @router.get("/index-status")
 def get_index_status(db: Session = Depends(get_session)):
-    """Return the current status of the gallery / FAISS index."""
+    """Return the current status of the gallery index for the active extractor."""
     status = gallery_service.get_index_status(db)
     return status
